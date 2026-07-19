@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Vorrats-Scanner</title>
+<meta name="theme-color" content="#2e7d32">
+<meta name="description" content="Behalte den Überblick über deinen Vorrat und lass nichts mehr unbemerkt ablaufen.">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<script>
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+  }
+</script>
+<style>
+  :root {
+    --green: #2e7d32; --green-light: #e8f5e9;
+    --red: #c62828; --red-light: #ffebee;
+    --amber: #ef6c00; --amber-light: #fff3e0;
+    --gray: #607d8b; --bg: #f4f6f5; --card: #ffffff;
+    --text: #1c2321; --text-soft: #66736e;
+    --radius: 14px;
+    --shadow: 0 1px 4px rgba(0,0,0,.08);
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text);
+    max-width: 520px; margin: 0 auto; padding-bottom: 110px;
+    -webkit-font-smoothing: antialiased;
+  }
+  header {
+    background: var(--green); color: #fff;
+    padding: 18px 20px 14px; border-radius: 0 0 20px 20px;
+    position: sticky; top: 0; z-index: 10;
+  }
+  header h1 { font-size: 1.25rem; font-weight: 700; }
+  header .sub { font-size: .8rem; opacity: .85; margin-top: 2px; }
+  .stats {
+    display: flex; gap: 10px; padding: 14px 16px 4px;
+  }
+  .stat {
+    flex: 1; background: var(--card); border-radius: var(--radius);
+    padding: 10px 12px; box-shadow: var(--shadow); text-align: center;
+  }
+  .stat .num { font-size: 1.3rem; font-weight: 700; }
+  .stat .lbl { font-size: .68rem; color: var(--text-soft); text-transform: uppercase; letter-spacing: .04em; }
+  .stat.warn .num { color: var(--amber); }
+  .stat.bad .num { color: var(--red); }
+  main { padding: 10px 16px; }
+  .group-title {
+    font-size: .78rem; font-weight: 700; text-transform: uppercase;
+    letter-spacing: .05em; color: var(--text-soft);
+    margin: 18px 4px 8px;
+  }
+  .group-title.expired { color: var(--red); }
+  .group-title.soon { color: var(--amber); }
+  .item {
+    background: var(--card); border-radius: var(--radius);
+    box-shadow: var(--shadow); padding: 12px;
+    display: flex; align-items: center; gap: 12px; margin-bottom: 8px;
+    border-left: 5px solid var(--green);
+  }
+  .item.expired { border-left-color: var(--red); background: var(--red-light); }
+  .item.soon { border-left-color: var(--amber); background: var(--amber-light); }
+  .item img, .item .noimg {
+    width: 46px; height: 46px; border-radius: 10px; object-fit: contain;
+    background: var(--bg); flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center; font-size: 1.4rem;
+  }
+  .item .info { flex: 1; min-width: 0; }
+  .item .name { font-weight: 600; font-size: .95rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .meta { font-size: .78rem; color: var(--text-soft); margin-top: 2px; }
+  .item .days { font-size: .78rem; font-weight: 700; margin-top: 2px; }
+  .item.expired .days { color: var(--red); }
+  .item.soon .days { color: var(--amber); }
+  .item .actions { display: flex; flex-direction: column; gap: 6px; }
+  .item .actions button {
+    border: none; background: var(--bg); border-radius: 8px;
+    width: 36px; height: 30px; font-size: .95rem; cursor: pointer;
+  }
+  .empty {
+    text-align: center; color: var(--text-soft); padding: 60px 20px;
+    font-size: .95rem; line-height: 1.6;
+  }
+  .empty .big { font-size: 3rem; margin-bottom: 10px; }
+  .fab {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+    background: var(--green); color: #fff; border: none;
+    border-radius: 999px; padding: 16px 28px; font-size: 1rem; font-weight: 700;
+    box-shadow: 0 4px 14px rgba(46,125,50,.4); cursor: pointer; z-index: 20;
+  }
+  .fab:active { transform: translateX(-50%) scale(.97); }
+  /* Modal */
+  .overlay {
+    position: fixed; inset: 0; background: rgba(0,0,0,.45);
+    display: none; align-items: flex-end; justify-content: center; z-index: 50;
+  }
+  .overlay.open { display: flex; }
+  .sheet {
+    background: var(--card); width: 100%; max-width: 520px;
+    border-radius: 20px 20px 0 0; padding: 20px; max-height: 88vh; overflow-y: auto;
+  }
+  .sheet h2 { font-size: 1.05rem; margin-bottom: 14px; }
+  .choice-btns { display: flex; gap: 10px; }
+  .choice-btns button {
+    flex: 1; padding: 18px 10px; border: 2px solid var(--green-light);
+    background: var(--green-light); border-radius: var(--radius);
+    font-size: .92rem; font-weight: 600; color: var(--green); cursor: pointer;
+  }
+  .choice-btns .icon { display: block; font-size: 1.7rem; margin-bottom: 6px; }
+  #reader { width: 100%; border-radius: var(--radius); overflow: hidden; margin-bottom: 12px; }
+  .hint { font-size: .8rem; color: var(--text-soft); margin: 10px 0; line-height: 1.5; }
+  label { display: block; font-size: .8rem; font-weight: 600; margin: 12px 0 4px; }
+  input {
+    width: 100%; padding: 12px; border: 1.5px solid #d5dcd8;
+    border-radius: 10px; font-size: 1rem; background: #fff;
+  }
+  input:focus { outline: none; border-color: var(--green); }
+  .row { display: flex; gap: 10px; }
+  .row > div { flex: 1; }
+  .btn-primary {
+    width: 100%; margin-top: 18px; padding: 14px; border: none;
+    background: var(--green); color: #fff; border-radius: 12px;
+    font-size: 1rem; font-weight: 700; cursor: pointer;
+  }
+  .btn-ghost {
+    width: 100%; margin-top: 8px; padding: 12px; border: none;
+    background: none; color: var(--text-soft); font-size: .9rem; cursor: pointer;
+  }
+  .quick-dates { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .quick-dates button {
+    border: 1px solid #d5dcd8; background: #fff; border-radius: 999px;
+    padding: 6px 12px; font-size: .78rem; cursor: pointer; color: var(--text);
+  }
+  .quick-dates button:active { background: var(--green-light); }
+  .lookup-result {
+    display: flex; align-items: center; gap: 10px; background: var(--green-light);
+    border-radius: 10px; padding: 10px; margin-top: 10px; font-size: .88rem;
+  }
+  .lookup-result img { width: 40px; height: 40px; object-fit: contain; border-radius: 8px; background:#fff; }
+  .toast {
+    position: fixed; bottom: 90px; left: 50%; transform: translateX(-50%);
+    background: var(--text); color: #fff; padding: 10px 18px;
+    border-radius: 999px; font-size: .85rem; z-index: 100;
+    opacity: 0; transition: opacity .25s; pointer-events: none; white-space: nowrap;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>🥫 Vorrats-Scanner</h1>
+  <div class="sub">Nichts läuft mehr unbemerkt ab</div>
+</header>
+
+<div class="stats">
+  <div class="stat"><div class="num" id="statTotal">0</div><div class="lbl">Im Vorrat</div></div>
+  <div class="stat warn"><div class="num" id="statSoon">0</div><div class="lbl">Bald fällig</div></div>
+  <div class="stat bad"><div class="num" id="statExpired">0</div><div class="lbl">Abgelaufen</div></div>
+</div>
+
+<main id="list"></main>
+
+<button class="fab" onclick="openChoice()">＋ Hinzufügen</button>
+
+<!-- Auswahl: Scannen oder manuell -->
+<div class="overlay" id="ovChoice" onclick="closeIfBackdrop(event,'ovChoice')">
+  <div class="sheet">
+    <h2>Artikel hinzufügen</h2>
+    <div class="choice-btns">
+      <button onclick="openScanner()"><span class="icon">📷</span>Barcode scannen</button>
+      <button onclick="openForm()"><span class="icon">⌨️</span>Manuell eingeben</button>
+    </div>
+    <button class="btn-ghost" onclick="closeAll()">Abbrechen</button>
+  </div>
+</div>
+
+<!-- Scanner -->
+<div class="overlay" id="ovScan" onclick="closeIfBackdrop(event,'ovScan')">
+  <div class="sheet">
+    <h2>Barcode scannen</h2>
+    <div id="reader"></div>
+    <div class="hint">Halte den Barcode ruhig vor die Kamera. Funktioniert die Kamera nicht (z. B. je nach Browser), nutze die manuelle Eingabe – dort kannst du den Barcode auch eintippen.</div>
+    <button class="btn-ghost" onclick="stopScanner(); openForm();">Stattdessen manuell eingeben</button>
+    <button class="btn-ghost" onclick="closeAll()">Abbrechen</button>
+  </div>
+</div>
+
+<!-- Formular -->
+<div class="overlay" id="ovForm" onclick="closeIfBackdrop(event,'ovForm')">
+  <div class="sheet">
+    <h2 id="formTitle">Artikel erfassen</h2>
+
+    <label>Barcode (optional)</label>
+    <div class="row">
+      <div><input type="text" id="fBarcode" inputmode="numeric" placeholder="z. B. 4000417025005"></div>
+      <div style="flex:0 0 auto"><button class="btn-primary" style="margin-top:0;padding:12px 16px" onclick="lookupBarcode()">Suchen</button></div>
+    </div>
+    <div id="lookupResult"></div>
+
+    <label>Produktname *</label>
+    <input type="text" id="fName" placeholder="z. B. Milch 1,5 %">
+
+    <label>Ablaufdatum (MHD) *</label>
+    <input type="date" id="fExpiry">
+    <div class="quick-dates">
+      <button onclick="quickDate(3)">+3 Tage</button>
+      <button onclick="quickDate(7)">+1 Woche</button>
+      <button onclick="quickDate(30)">+1 Monat</button>
+      <button onclick="quickDate(90)">+3 Monate</button>
+      <button onclick="quickDate(365)">+1 Jahr</button>
+    </div>
+
+    <label>Anzahl</label>
+    <input type="number" id="fQty" value="1" min="1">
+
+    <button class="btn-primary" onclick="saveItem()">Speichern</button>
+    <button class="btn-ghost" onclick="closeAll()">Abbrechen</button>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+
+// ---------- Datenhaltung ----------
+const KEY = "vorrat_items_v1";
+let items = [];
+try { items = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { items = []; }
+
+function persist() { localStorage.setItem(KEY, JSON.stringify(items)); }
+
+let pendingProduct = null; // Ergebnis aus Barcode-Lookup
+let scanner = null;
+
+// ---------- Hilfsfunktionen ----------
+function todayStr() { return new Date().toISOString().slice(0, 10); }
+
+function daysLeft(dateStr) {
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const d = new Date(dateStr + "T00:00:00");
+  return Math.round((d - today) / 86400000);
+}
+
+function daysLabel(n) {
+  if (n < -1) return "vor " + Math.abs(n) + " Tagen abgelaufen";
+  if (n === -1) return "gestern abgelaufen";
+  if (n === 0) return "läuft heute ab";
+  if (n === 1) return "läuft morgen ab";
+  return "noch " + n + " Tage";
+}
+
+function fmtDate(dateStr) {
+  const d = new Date(dateStr + "T00:00:00");
+  return d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => t.classList.remove("show"), 2200);
+}
+
+// ---------- Rendern ----------
+function render() {
+  const list = document.getElementById("list");
+  const sorted = [...items].sort((a, b) => a.expiry.localeCompare(b.expiry));
+
+  const groups = { expired: [], soon: [], week: [], ok: [] };
+  for (const it of sorted) {
+    const n = daysLeft(it.expiry);
+    if (n < 0) groups.expired.push(it);
+    else if (n <= 3) groups.soon.push(it);
+    else if (n <= 7) groups.week.push(it);
+    else groups.ok.push(it);
+  }
+
+  document.getElementById("statTotal").textContent = items.length;
+  document.getElementById("statSoon").textContent = groups.soon.length;
+  document.getElementById("statExpired").textContent = groups.expired.length;
+
+  if (items.length === 0) {
+    list.innerHTML = '<div class="empty"><div class="big">🧺</div>Dein Vorrat ist noch leer.<br>Tippe auf „Hinzufügen", um zu starten.</div>';
+    return;
+  }
+
+  const sections = [
+    ["expired", "🔴 Abgelaufen", groups.expired],
+    ["soon", "🟠 Läuft bald ab", groups.soon],
+    ["week", "🟡 Diese Woche", groups.week],
+    ["ok", "🟢 Alles gut", groups.ok],
+  ];
+
+  let html = "";
+  for (const [cls, title, arr] of sections) {
+    if (arr.length === 0) continue;
+    html += '<div class="group-title ' + cls + '">' + title + " (" + arr.length + ")</div>";
+    for (const it of arr) {
+      const n = daysLeft(it.expiry);
+      const stateCls = n < 0 ? "expired" : (n <= 3 ? "soon" : "");
+      const img = it.img
+        ? '<img src="' + esc(it.img) + '" alt="" onerror="this.outerHTML=\'<div class=noimg>🍽️</div>\'">'
+        : '<div class="noimg">🍽️</div>';
+      const qty = it.qty > 1 ? " · " + it.qty + "×" : "";
+      html +=
+        '<div class="item ' + stateCls + '">' + img +
+        '<div class="info">' +
+          '<div class="name">' + esc(it.name) + "</div>" +
+          '<div class="meta">MHD ' + fmtDate(it.expiry) + qty + "</div>" +
+          '<div class="days">' + daysLabel(n) + "</div>" +
+        "</div>" +
+        '<div class="actions">' +
+          '<button title="Verbraucht" onclick="consume(\'' + it.id + '\')">✅</button>' +
+          '<button title="Löschen" onclick="removeItem(\'' + it.id + '\')">🗑️</button>' +
+        "</div></div>";
+    }
+  }
+  list.innerHTML = html;
+}
+
+// ---------- Aktionen ----------
+function consume(id) {
+  const it = items.find(i => i.id === id);
+  if (!it) return;
+  if (it.qty > 1) { it.qty--; toast(esc(it.name) ? it.name + ": noch " + it.qty + "×" : "Aktualisiert"); }
+  else { items = items.filter(i => i.id !== id); toast("Als verbraucht markiert ✅"); }
+  persist(); render();
+}
+
+function removeItem(id) {
+  items = items.filter(i => i.id !== id);
+  persist(); render();
+  toast("Gelöscht");
+}
+
+// ---------- Modale ----------
+function openChoice() { closeAll(); document.getElementById("ovChoice").classList.add("open"); }
+
+function openForm(prefill) {
+  closeAll();
+  pendingProduct = prefill || null;
+  document.getElementById("fBarcode").value = prefill ? prefill.barcode : "";
+  document.getElementById("fName").value = prefill ? prefill.name : "";
+  document.getElementById("fExpiry").value = "";
+  document.getElementById("fQty").value = 1;
+  document.getElementById("lookupResult").innerHTML = prefill ? lookupHtml(prefill) : "";
+  document.getElementById("ovForm").classList.add("open");
+  if (!prefill) setTimeout(() => document.getElementById("fBarcode").focus(), 100);
+}
+
+function closeAll() {
+  stopScanner();
+  document.querySelectorAll(".overlay").forEach(o => o.classList.remove("open"));
+}
+
+function closeIfBackdrop(ev, id) {
+  if (ev.target.id === id) closeAll();
+}
+
+function quickDate(days) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  document.getElementById("fExpiry").value = d.toISOString().slice(0, 10);
+}
+
+// ---------- Scanner ----------
+function openScanner() {
+  closeAll();
+  document.getElementById("ovScan").classList.add("open");
+  try {
+    scanner = new Html5Qrcode("reader");
+    scanner.start(
+      { facingMode: "environment" },
+      { fps: 10, qrbox: { width: 250, height: 140 } },
+      onScanSuccess,
+      () => {} // Fehlschläge pro Frame ignorieren
+    ).catch(err => {
+      toast("Kamera nicht verfügbar");
+      console.warn(err);
+    });
+  } catch (e) {
+    toast("Scanner konnte nicht starten");
+  }
+}
+
+function stopScanner() {
+  if (scanner) {
+    const s = scanner;
+    scanner = null;
+    s.stop().then(() => s.clear()).catch(() => {});
+  }
+}
+
+async function onScanSuccess(code) {
+  stopScanner();
+  toast("Barcode erkannt: " + code);
+  const product = await fetchProduct(code);
+  openForm(product || { barcode: code, name: "", img: "" });
+}
+
+// ---------- Open Food Facts ----------
+async function fetchProduct(barcode) {
+  try {
+    const res = await fetch(
+      "https://world.openfoodfacts.org/api/v2/product/" + encodeURIComponent(barcode) +
+      ".json?fields=product_name,product_name_de,brands,image_small_url"
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data.status !== 1 || !data.product) return null;
+    const p = data.product;
+    const name = [p.product_name_de || p.product_name, p.brands ? "(" + p.brands.split(",")[0].trim() + ")" : ""]
+      .filter(Boolean).join(" ").trim();
+    return { barcode, name: name || "", img: p.image_small_url || "" };
+  } catch (e) {
+    return null;
+  }
+}
+
+function lookupHtml(p) {
+  if (!p || !p.name) return '<div class="lookup-result">Produkt nicht in der Datenbank – Name bitte manuell eintragen.</div>';
+  const img = p.img ? '<img src="' + esc(p.img) + '" alt="">' : "";
+  return '<div class="lookup-result">' + img + "<div>✅ Gefunden: <b>" + esc(p.name) + "</b></div></div>";
+}
+
+async function lookupBarcode() {
+  const code = document.getElementById("fBarcode").value.trim();
+  if (!code) { toast("Bitte Barcode eingeben"); return; }
+  document.getElementById("lookupResult").innerHTML = '<div class="lookup-result">Suche läuft …</div>';
+  const p = await fetchProduct(code);
+  pendingProduct = p;
+  document.getElementById("lookupResult").innerHTML = lookupHtml(p);
+  if (p && p.name) document.getElementById("fName").value = p.name;
+}
+
+// ---------- Speichern ----------
+function saveItem() {
+  const name = document.getElementById("fName").value.trim();
+  const expiry = document.getElementById("fExpiry").value;
+  const qty = Math.max(1, parseInt(document.getElementById("fQty").value, 10) || 1);
+
+  if (!name) { toast("Bitte Produktname eingeben"); return; }
+  if (!expiry) { toast("Bitte Ablaufdatum wählen"); return; }
+
+  items.push({
+    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    name,
+    expiry,
+    qty,
+    barcode: document.getElementById("fBarcode").value.trim() || null,
+    img: pendingProduct && pendingProduct.img ? pendingProduct.img : "",
+    added: todayStr(),
+  });
+  persist();
+  closeAll();
+  render();
+  toast("„" + name + "“ gespeichert");
+}
+
+// ---------- Start ----------
+render();
+</script>
+</body>
+</html>
